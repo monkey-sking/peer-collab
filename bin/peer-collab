@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Standalone zero-dependency CLI launcher for peer-collab."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import sys
+
+
+def _bootstrap_src() -> None:
+    env_src = os.environ.get("PEER_COLLAB_SRC", "").strip()
+    if env_src and env_src not in sys.path:
+        sys.path.insert(0, env_src)
+    repo_src = Path(__file__).resolve().parent.parent / "src"
+    if (repo_src / "peer_collab").is_dir() and str(repo_src) not in sys.path:
+        sys.path.insert(0, str(repo_src))
+
+
+_bootstrap_src()
+
+from peer_collab.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    raise SystemExit(main())

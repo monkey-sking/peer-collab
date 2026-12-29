@@ -1,0 +1,9 @@
+{
+  "groups": {
+    "my-app": [
+      "ios-app",
+      "api-worker",
+      "web-site"
+    ]
+  }
+}

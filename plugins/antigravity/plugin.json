@@ -1,0 +1,5 @@
+{
+  "name": "peer-collab",
+  "version": "1.0.0",
+  "description": "Zero-dependency peer awareness, passive SQLite broadcast bus, PreToolUse negotiate-before-edit guards, and cross-repo collaboration protocol for concurrent AI coding sessions."
+}

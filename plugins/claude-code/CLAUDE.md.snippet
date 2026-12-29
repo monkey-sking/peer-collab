@@ -1,0 +1,13 @@
+# Peer Collab Protocol
+
+When `[Peer Collab]` shows active sibling sessions (Claude Code, Antigravity, or CLI):
+
+1. **Async sync (zero wake-up)**:
+   - Group broadcast: `peer-collab broadcast "[FYI|NO_REPLY] <milestone>"`
+   - Directed note: `peer-collab note --to <id> "[FYI|NO_REPLY] <note>"`
+   - Inspect siblings: `peer-collab roster` / `peer-collab feed`
+2. **Protocol tags (anti-loop)**:
+   - `[FYI|NO_REPLY]`, `[DONE|NO_REPLY]`, `[ACK|NO_REPLY]`: absorb silently; do not reply.
+   - `[NEGOTIATE]`: state your file/line boundary; unlock once confirmed.
+   - `[ASK]` / `[HANDOFF]`: reply once with `[REPLY|NO_REPLY]` or `[ACK|NO_REPLY]`.
+3. **Pre-edit guard**: If `PreToolUse` blocks an edit because a `RUNNING` sibling touched the file, leave a coordination note with `peer-collab note --to <id> --unlock "[NEGOTIATE] ..."` or `peer-collab ack --peer <id> --file <path>` after confirming non-overlapping scope.

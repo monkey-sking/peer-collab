@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.9", "3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit tests (zero external deps)
+        env:
+          PYTHONPATH: src
+        run: python3 -m unittest discover -s tests -v
+      - name: Verify CLI entrypoint & doctor
+        env:
+          PEER_BUS_DIR: ${{ runner.temp }}/peer-collab-ci-bus
+        run: |
+          python3 bin/peer-collab --version
+          python3 bin/peer-collab doctor
+      - name: Verify AGENTS.md byte budget (<= 900B)
+        run: |
+          python3 -c "from pathlib import Path; b = Path('plugins/antigravity/rules/AGENTS.md').read_bytes(); assert len(b) <= 900, len(b); print('AGENTS.md bytes:', len(b))"
