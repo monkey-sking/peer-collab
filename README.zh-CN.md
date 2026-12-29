@@ -27,7 +27,7 @@
 ### 1. 安装 CLI
 
 ```bash
-git clone https://github.com/ProcesszeroTeam/peer-collab.git
+git clone https://github.com/monkey-sking/peer-collab.git
 cd peer-collab
 ./scripts/install.sh
 peer-collab doctor

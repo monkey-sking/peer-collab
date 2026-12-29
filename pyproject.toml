@@ -30,9 +30,9 @@ classifiers = [
 dependencies = []
 
 [project.urls]
-Homepage = "https://github.com/ProcesszeroTeam/peer-collab"
-Repository = "https://github.com/ProcesszeroTeam/peer-collab"
-Issues = "https://github.com/ProcesszeroTeam/peer-collab/issues"
+Homepage = "https://github.com/monkey-sking/peer-collab"
+Repository = "https://github.com/monkey-sking/peer-collab"
+Issues = "https://github.com/monkey-sking/peer-collab/issues"
 
 [project.scripts]
 peer-collab = "peer_collab.cli:main"
