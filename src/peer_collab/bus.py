@@ -401,7 +401,7 @@ def rel_path_in_repo(file_path: str, checkout_root: str, repo_root: str) -> str:
 
 
 def is_non_project_scratch(file_path: str) -> bool:
-    """Return True for agent internal state dirs and OS temp dirs."""
+    """Return True for agent internal state dirs and non-repo OS temp files."""
     if not file_path:
         return True
     norm = file_path.replace("\\", "/")
@@ -410,7 +410,8 @@ def is_non_project_scratch(file_path: str) -> bool:
     if any(seg in norm for seg in ("/.claude/projects/", "/.claude/todos/", "/.claude/plans/")):
         return True
     if norm.startswith("/tmp/") or norm.startswith("/private/tmp/"):
-        return True
+        # Allow real git repositories located under /tmp (common on Linux and CI)
+        return not bool(resolve_git_context(file_path).get("repo_root"))
     return False
 
 

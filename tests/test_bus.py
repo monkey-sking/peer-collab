@@ -123,6 +123,14 @@ class BusCoreTests(unittest.TestCase):
         self.assertTrue(pb.is_non_project_scratch("/home/dev/.claude/projects/foo/transcript.jsonl"))
         # Repo-local .claude/settings.json is a real project file and should NOT be filtered
         self.assertFalse(pb.is_non_project_scratch("/home/dev/work/api-worker/.claude/settings.json"))
+        # Real git repos under /tmp (common on Linux/CI) should NOT be treated as scratch
+        tmp_repo = Path(tempfile.mkdtemp(prefix="peer-collab-git-", dir="/tmp"))
+        try:
+            _init_git_repo(tmp_repo, "src/main.py", "print(1)\n")
+            self.assertFalse(pb.is_non_project_scratch(str(tmp_repo / "src" / "main.py")))
+        finally:
+            import shutil
+            shutil.rmtree(tmp_repo, ignore_errors=True)
 
     def test_prune_and_doctor_cli(self) -> None:
         now = 1_705_000_000.0
