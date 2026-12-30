@@ -11,6 +11,7 @@ from typing import Optional
 
 from . import __version__
 from . import bus as pb
+from . import wake
 from .adapters import antigravity as agy_adapter
 from .adapters import claude_code as cc_adapter
 
@@ -62,7 +63,7 @@ def cmd_roster(args: argparse.Namespace) -> int:
                 same_proj = (
                     " [same-project: send_message OK]"
                     if p["project_id"] == ctx["project_id"]
-                    else " [cross-project: use peer-collab]"
+                    else " [cross-project: note (0-quota) | wake (if urgent & IDLE)]"
                 )
             print(
                 f"  - {p['conversation_id']} | {st} ({pb.format_age(p['age_sec'])} ago) | "
@@ -120,11 +121,13 @@ def cmd_note(args: argparse.Namespace) -> int:
         ctx = _cli_current_context(args.repo or "")
         to_cid = args.to.strip()
         target_row = conn.execute(
-            "SELECT conversation_id, group_key, repo_root, repo_name FROM peers WHERE conversation_id = ? OR conversation_id LIKE ?",
+            "SELECT conversation_id, title, group_key, repo_root, repo_name FROM peers WHERE conversation_id = ? OR conversation_id LIKE ?",
             (to_cid, f"{to_cid}%"),
         ).fetchone()
+        target_title = ""
         if target_row:
             to_cid = target_row["conversation_id"]
+            target_title = target_row["title"] or ""
         gkey = ctx["group_key"] or (target_row["group_key"] if target_row else "")
         repo_root = ctx["repo_root"] or (target_row["repo_root"] if target_row else "")
         repo_name = ctx["repo_name"] or (target_row["repo_name"] if target_row else "")
@@ -157,10 +160,83 @@ def cmd_note(args: argparse.Namespace) -> int:
                 kind="bus_note",
                 note=args.message[:160],
             )
-        print(json.dumps({"ok": True, "event_id": eid, "to_cid": to_cid, "tag": tag}, ensure_ascii=False))
+        notified = False
+        if getattr(args, "notify", False):
+            if not target_title:
+                target_title = pb.fetch_conversation_meta(to_cid).get("title", "")
+            scope_label = repo_name or (gkey.replace("group:", "") if gkey.startswith("group:") else "workspace")
+            notified = wake.send_macos_notification(
+                title=f"Peer Collab → {target_title or pb.short_cid(to_cid)}",
+                subtitle=f"{scope_label} · {pb.short_cid(to_cid)}",
+                body=args.message,
+            )
+        payload = {"ok": True, "event_id": eid, "to_cid": to_cid, "tag": tag}
+        if getattr(args, "notify", False):
+            payload["notified"] = notified
+        print(json.dumps(payload, ensure_ascii=False))
         return 0
     finally:
         conn.close()
+
+
+def cmd_wake(args: argparse.Namespace) -> int:
+    res = wake.wake_peer(
+        to_cid=args.to,
+        message=args.message,
+        tag=args.tag,
+        from_cid=args.from_cid,
+        repo=args.repo,
+        unlock=bool(args.unlock),
+        timeout_sec=float(args.timeout),
+        notify=bool(args.notify),
+        allow_archived=bool(args.allow_archived),
+        force_relay=bool(args.force_relay),
+        keep_on_error=bool(args.keep_on_error),
+        dry_run=bool(args.dry_run),
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok") else 1
+
+    if not res.get("ok"):
+        print(f"Error [{res.get('code', 'WAKE_FAILED')}]: {res.get('error', 'wake failed')}", file=sys.stderr)
+        cands = res.get("candidates") or []
+        if cands:
+            print("Active unarchived candidates:", file=sys.stderr)
+            for c in cands:
+                print(
+                    f"  - {c['conversation_id']} ({c['title']}) [{c['status']}, {c.get('repo_name') or '-'}]",
+                    file=sys.stderr,
+                )
+        return 1
+
+    mode = res.get("mode", "")
+    to_cid = res.get("to_cid", "")
+    if res.get("dry_run"):
+        print(json.dumps(res, ensure_ascii=False))
+        return 0
+    if mode == "same_project_direct":
+        print(
+            f"[Peer Collab Wake · Tier 0 Same-Project] Target {to_cid} shares projectId {res.get('project_id')}; "
+            f'no relay needed. Call native send_message(Recipient="{to_cid}", Message=...) directly.'
+        )
+    elif mode == "fastpath_running_note":
+        print(
+            f"[Peer Collab Wake · Tier 1 Running Fastpath] Target {to_cid} is RUN_STATE_RUNNING; "
+            f"queued high-priority bus_note (#{res.get('event_id')}) for next PreInvocation step (0 relay chats)."
+        )
+    elif mode == "wake_relay":
+        print(
+            f"[Peer Collab Wake · Tier 3 Delivered] Woke {to_cid} via ephemeral flash relay "
+            f"{pb.short_cid(res.get('relay_cid', ''))} (cleanup={res.get('cleanup')}, event=#{res.get('event_id')})."
+        )
+    else:
+        warn = f" ({res.get('warning')})" if res.get("warning") else ""
+        print(
+            f"[Peer Collab Wake · Fallback {mode}] Stored durable bus_note (#{res.get('event_id')}) "
+            f"for {to_cid}{warn}."
+        )
+    return 0
 
 
 def cmd_ack(args: argparse.Namespace) -> int:
@@ -375,7 +451,27 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_note.add_argument("--repo", default="")
     p_note.add_argument("--from-cid", default="")
     p_note.add_argument("--unlock", action="store_true", help="Also mark shared-file negotiation unlocked for this peer")
+    p_note.add_argument("--notify", action="store_true", help="Send a lightweight macOS notification")
     p_note.set_defaults(func=cmd_note)
+
+    p_wake = sub.add_parser(
+        "wake",
+        help="Wake an IDLE cross-project Antigravity session via 4-tier routing and self-deleting relay",
+    )
+    p_wake.add_argument("--to", required=True, help="Recipient conversation ID (full UUID or prefix)")
+    p_wake.add_argument("message")
+    p_wake.add_argument("--tag", default="")
+    p_wake.add_argument("--from-cid", default="")
+    p_wake.add_argument("--repo", default="")
+    p_wake.add_argument("--unlock", action="store_true", help="Also unlock shared-file negotiation with target")
+    p_wake.add_argument("--timeout", type=float, default=wake.DEFAULT_WAKE_TIMEOUT_SEC)
+    p_wake.add_argument("--notify", action="store_true", help="Also send a lightweight macOS notification")
+    p_wake.add_argument("--allow-archived", action="store_true", help="Allow waking an archived target conversation")
+    p_wake.add_argument("--force-relay", action="store_true", help="Bypass RUNNING fastpath and 60s wake cooldown")
+    p_wake.add_argument("--keep-on-error", action="store_true", help="Skip DeleteConversation if delivery fails")
+    p_wake.add_argument("--dry-run", action="store_true", help="Run preflight routing checks without creating a relay")
+    p_wake.add_argument("--json", action="store_true", help="Output structured JSON result")
+    p_wake.set_defaults(func=cmd_wake)
 
     p_ack = sub.add_parser("ack", help="Record explicit negotiation ack to unlock a shared file edit")
     p_ack.add_argument("--peer", required=True)

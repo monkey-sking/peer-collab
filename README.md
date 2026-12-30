@@ -1,6 +1,6 @@
 # peer-collab
 
-**Zero-dependency SQLite coordination bus & `PreToolUse` edit-conflict guard for concurrent AI coding sessions.**
+**Zero-dependency SQLite coordination bus, `PreToolUse` edit-conflict guard, and 4-tier cross-project wakeup router for concurrent AI coding sessions.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
@@ -13,7 +13,8 @@ Running 2–5 parallel AI coding windows (Claude Code, Antigravity, or both at o
 `peer-collab` solves this with **zero MCP servers, zero background daemons, and zero third-party dependencies** (pure Python 3.9+ stdlib + SQLite WAL):
 
 - **`PreToolUse` negotiate-before-edit guard**: pauses once before editing a file actively touched by a `RUNNING` sibling in the same checkout — while never blocking on idle peers or separate `git worktree` checkouts.
-- **Passive zero-wakeup SQLite bus**: incrementally injects unread broadcasts, `git commit` / `git push` / deploy milestones, directed async notes, and external `HEAD` drift on the next turn without waking idle sessions.
+- **Passive zero-wakeup SQLite bus**: incrementally injects unread broadcasts, `git commit` / `git push` / deploy milestones, directed async notes (`--notify` optional macOS banner), and external `HEAD` drift on the next turn without waking idle sessions.
+- **4-tier cross-project wakeup (`peer-collab wake`)**: deterministically routes cross-project Antigravity wakeups — short-circuiting same-project targets to native `send_message`, `RUNNING` targets to instant next-step `bus_note`, blocking archived chats, and executing a ~2s self-deleting (`DeleteConversation`) `flash` relay with dual sentinels (zero AI Memory Hub or roster pollution) only when an `IDLE` cross-project chat truly needs immediate wakeup.
 - **Cross-harness interoperability**: Claude Code and Antigravity sessions share the exact same `bus.sqlite`, so a Claude Code tab and an Antigravity tab prevent each other from colliding on the same file.
 - **6-tag anti-loop protocol**: `[FYI|NO_REPLY]`, `[DONE|NO_REPLY]`, `[ACK|NO_REPLY]`, `[ASK]`, `[NEGOTIATE]`, `[HANDOFF]` prevent infinite agent-to-agent reply ping-pong.
 - **Cross-repo Project Groups**: bind related repos (e.g. `ios-app` + `api-worker` + `web-site`) in `groups.json` so backend deploys and API changes show up automatically in client sessions.
@@ -34,7 +35,7 @@ Running 2–5 parallel AI coding windows (Claude Code, Antigravity, or both at o
             ▼                                     ▼
 ┌──────────────────────────────────────────────────────────────┐
 │                 peer-collab (Python stdlib)                  │
-│   adapters/antigravity.py  │  adapters/claude_code.py  │ CLI │
+│  adapters/antigravity.py │ adapters/claude_code.py │ wake.py │
 └──────────────────────────────┬───────────────────────────────┘
                                ▼
               ~/.peer-collab/bus.sqlite  (SQLite WAL)
@@ -42,7 +43,7 @@ Running 2–5 parallel AI coding windows (Claude Code, Antigravity, or both at o
               ├── peers           (roster, branch, HEAD, cursor)
               ├── file_touches    (active / idle_dirty / committed)
               ├── negotiations    (30m shared-file unlock leases)
-              ├── events          (deduped broadcasts, notes, commits)
+              ├── events          (deduped broadcasts, notes, wakes)
               └── logs/YYYY-MM-DD.md
 ```
 
@@ -96,9 +97,24 @@ Any agent with shell access can participate immediately:
 export PEER_COLLAB_SESSION_ID="codex-window-1"
 peer-collab roster
 peer-collab broadcast "[FYI|NO_REPLY] Migrated auth middleware to v2" --files src/auth.ts
+peer-collab note --to 1111aaaa --notify "[FYI|NO_REPLY] Ready for integration check"
 peer-collab note --to 1111aaaa --unlock "[NEGOTIATE] Editing lines 120-160 of src/server.ts only"
+peer-collab wake --to 1111aaaa "[HANDOFF] Schema v2 merged; run regression suite"
 peer-collab feed --limit 20
 ```
+
+---
+
+## 4-Tier Cross-Project Routing (`note` vs `send_message` vs `wake`)
+
+Never hand-roll `curl` relay scripts against `ConversationService`. Follow the 4-tier routing strategy (also enforced automatically inside `peer-collab wake`):
+
+| Tier | Scenario | Route | Side Effects |
+|---|---|---|---|
+| **Tier 0** | Same Antigravity `projectId` | Native `send_message(Recipient="<cid>", Message="<TAG> ...")` | 0 extra chats (`wake` short-circuits to `same_project_direct`) |
+| **Tier 1** | Cross-project, target is `RUN_STATE_RUNNING` | `peer-collab note --to <cid> "<TAG> ..."` | 0 extra chats — auto-injected on target's next `PreInvocation` step (`wake` short-circuits to `fastpath_running_note`) |
+| **Tier 2** | Default cross-project / cross-harness sync (~90%) | `peer-collab note --to <cid> [--notify] [--unlock] "<TAG> ..."` or `broadcast` | 0 wake quota; optional macOS banner (`--notify`) |
+| **Tier 3** | Urgent wakeup of an `IDLE`, unarchived cross-project Antigravity chat | `peer-collab wake --to <cid> "<TAG> ..."` | Unpinned 1-shot `flash` relay with dual AMH/hook sentinels, origin reply envelope, 60s cooldown, and `try...finally` `DeleteConversation` (`bus_note` fallback on timeout) |
 
 ---
 

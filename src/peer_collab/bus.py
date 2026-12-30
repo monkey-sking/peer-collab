@@ -482,21 +482,21 @@ def _read_local_conversation_meta(conversation_id: str) -> dict[str, str]:
     archived = "0"
 
     ann_file = app_data / "annotations" / f"{conversation_id}.pbtxt"
-    if ann_file.is_file():
-        try:
+    try:
+        if ann_file.is_file():
             raw = ann_file.read_text(encoding="utf-8", errors="ignore")
             m = re.search(r'\btitle:\s*"((?:\\.|[^"\\])*)"', raw)
             if m:
                 title = _unescape_pbtxt_string(m.group(1)).strip()
             if re.search(r"\barchived:\s*true\b", raw, re.I):
                 archived = "1"
-        except OSError:
-            pass
+    except OSError:
+        pass
 
     db_file = app_data / "conversation_summaries.db"
-    if db_file.is_file():
-        conn = None
-        try:
+    conn = None
+    try:
+        if db_file.is_file():
             conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=0.3)
             conn.row_factory = sqlite3.Row
             row = conn.execute(
@@ -510,14 +510,14 @@ def _read_local_conversation_meta(conversation_id: str) -> dict[str, str]:
                     project_id = str(row["project_id"]).strip()
                 if row["status"]:
                     run_state = str(row["status"]).strip()
-        except Exception:
-            pass
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     if not (title or project_id or run_state or archived == "1"):
         return {}
@@ -923,6 +923,13 @@ def _is_bound_peer_row(row: Optional[sqlite3.Row]) -> bool:
     return bool((row["repo_root"] or "").strip() or (row["group_key"] or "").strip())
 
 
+_RELAY_MIRROR_SKIP_TOKENS = (
+    "__PEER_COLLAB_WAKE_RELAY__",
+    "[PEER_COLLAB_WAKE_RELAY]",
+    "[Peer Collab Wakeup Envelope]",
+)
+
+
 def mirror_transcript_peer_messages(
     conn: sqlite3.Connection,
     bus_dir: Path,
@@ -1001,6 +1008,8 @@ def mirror_transcript_peer_messages(
             if not recipient or "/" in recipient or recipient == cid:
                 continue
             msg_clean = msg_raw.strip()
+            if any(tok in msg_clean or tok in raw_line for tok in _RELAY_MIRROR_SKIP_TOKENS):
+                continue
             rrow = _lookup_registered_peer(conn, recipient)
             has_tag = bool(PROTOCOL_TAG_RE.match(msg_clean))
             if not (_is_bound_peer_row(rrow) or has_tag):
@@ -1049,6 +1058,8 @@ def mirror_transcript_peer_messages(
                 body = m.group("content").strip()
                 if sender and "/" not in sender and sender != cid:
                     body = re.sub(r"</SYSTEM_MESSAGE>\s*$", "", body).strip()
+                    if any(tok in body for tok in _RELAY_MIRROR_SKIP_TOKENS):
+                        continue
                     srow = _lookup_registered_peer(conn, sender)
                     has_tag = bool(PROTOCOL_TAG_RE.match(body))
                     if not (_is_bound_peer_row(srow) or has_tag):
@@ -1320,7 +1331,7 @@ def fetch_unread_events(
         SELECT * FROM events
         WHERE id > ?
           AND from_cid != ?
-          AND channel != 'send_message'
+          AND channel NOT IN ('send_message', 'wake_relay')
           AND (
               (to_cid = ? AND epoch >= ?)
               OR (to_cid = '' AND group_key = ? AND group_key != '' AND epoch >= ?)

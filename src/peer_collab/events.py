@@ -23,6 +23,8 @@ DEPLOY_RE = re.compile(
 )
 GIT_C_ARG_RE = re.compile(r"\bgit\s+-C\s+(?:\"([^\"]+)\"|'([^']+)'|(\S+))")
 
+_RELAY_SENTINELS = ("__PEER_COLLAB_WAKE_RELAY__", "[PEER_COLLAB_WAKE_RELAY]")
+
 
 @dataclass
 class HookContext:
@@ -44,6 +46,49 @@ class HookContext:
 
     def resolved_cli_name(self) -> str:
         return (self.cli_name or os.environ.get("PEER_COLLAB_CLI", "")).strip() or "peer-collab"
+
+
+def _has_relay_sentinel(text: str) -> bool:
+    if not text:
+        return False
+    return any(tok in text for tok in _RELAY_SENTINELS)
+
+
+def _is_ephemeral_relay_ctx(ctx: HookContext) -> bool:
+    """Return True if `ctx` belongs to a 1-shot `peer-collab wake` relay conversation."""
+    if _has_relay_sentinel(ctx.user_prompt or ""):
+        return True
+
+    candidates: list[Path] = []
+    tpath = (ctx.transcript_path or "").strip()
+    if tpath:
+        candidates.append(Path(tpath))
+    elif ctx.harness == "antigravity" and (ctx.session_id or "").strip():
+        cid = ctx.session_id.strip()
+        env_brain = os.environ.get("PEER_COLLAB_BRAIN_DIR", "").strip() or os.environ.get(
+            "ANTIGRAVITY_BRAIN_DIR", ""
+        ).strip()
+        if env_brain:
+            brain_root = Path(env_brain).expanduser()
+        else:
+            app_data = Path(
+                os.environ.get("ANTIGRAVITY_APP_DATA_DIR", str(Path.home() / ".gemini" / "antigravity"))
+            ).expanduser()
+            brain_root = app_data / "brain"
+        candidates.append(brain_root / cid / ".system_generated" / "logs" / "transcript.jsonl")
+        candidates.append(brain_root / cid / "transcript.jsonl")
+
+    for cand in candidates:
+        try:
+            if not cand.is_file():
+                continue
+            with cand.open("rb") as fh:
+                head = fh.read(4096).decode("utf-8", errors="ignore")
+            if _has_relay_sentinel(head):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _heads_match(a: str, b: str) -> bool:
@@ -229,7 +274,7 @@ def on_session_start(
     query_ls: bool = False,
 ) -> dict[str, Any]:
     cid = (ctx.session_id or "").strip()
-    if not cid:
+    if not cid or _is_ephemeral_relay_ctx(ctx):
         return {}
     bdir = pb.resolve_bus_dir(bus_dir)
     conn = pb.open_db(bdir)
@@ -295,7 +340,7 @@ def on_turn_sync(
     query_ls: bool = False,
 ) -> dict[str, Any]:
     cid = (ctx.session_id or "").strip()
-    if not cid:
+    if not cid or _is_ephemeral_relay_ctx(ctx):
         return {}
     inv_num = int(ctx.invocation_num or 0)
     bdir = pb.resolve_bus_dir(bus_dir)
@@ -397,8 +442,10 @@ def on_pre_edit(
     query_ls: bool = False,
 ) -> dict[str, Any]:
     cid = (ctx.session_id or "").strip()
+    if not cid or _is_ephemeral_relay_ctx(ctx):
+        return {"decision": "allow"}
     target_file = (ctx.target_file or "").strip()
-    if not cid or not target_file or pb.is_non_project_scratch(target_file):
+    if not target_file or pb.is_non_project_scratch(target_file):
         return {"decision": "allow"}
 
     bdir = pb.resolve_bus_dir(bus_dir)
@@ -477,7 +524,7 @@ def on_post_tool(
     now: Optional[float] = None,
 ) -> dict[str, Any]:
     cid = (ctx.session_id or "").strip()
-    if not cid or ctx.has_error:
+    if not cid or ctx.has_error or _is_ephemeral_relay_ctx(ctx):
         return {}
 
     target_file = ""
@@ -631,7 +678,7 @@ def on_stop(
     now: Optional[float] = None,
 ) -> dict[str, Any]:
     cid = (ctx.session_id or "").strip()
-    if not cid:
+    if not cid or _is_ephemeral_relay_ctx(ctx):
         return {}
     bdir = pb.resolve_bus_dir(bus_dir)
     conn = pb.open_db(bdir)
