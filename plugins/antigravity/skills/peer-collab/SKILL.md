@@ -97,3 +97,4 @@ peer-collab doctor
 - Inline sync chips appear directly in chat via `PreInvocation` `metadata.user_markdown` (Antigravity).
 - Daily Markdown archive: `<bus_dir>/logs/YYYY-MM-DD.md`.
 - Optional AI Memory Hub integration: if `~/.ai-memory/peer-bus/` exists (or `PEER_BUS_DIR` points to it), AMH Dashboard reads the exact same `bus.sqlite` automatically.
+- **Honest delivery reporting**: `peer-collab note` returns `{"ok": true}` as soon as the row is written to `bus.sqlite` — it is **passive/async** (injected on the target's next turn; does not wake an `IDLE` chat). When telling the user you notified another conversation, link it via `[<title>](conversation://<cid>)` and state clearly whether it was queued asynchronously (`peer-collab note`, pending next turn) or delivered immediately (`send_message` / `peer-collab wake`). If a target chat ran turns after the note and still appears unaware, verify `peers.last_seen_event_id` in `bus.sqlite` before claiming delivery.

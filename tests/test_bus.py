@@ -15,6 +15,7 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from peer_collab import bus as pb  # noqa: E402
+from peer_collab import events as pe  # noqa: E402
 
 
 def _init_git_repo(repo_dir: Path, filename: str = "app.swift", content: str = "let x = 1\n") -> str:
@@ -233,6 +234,208 @@ class BusCoreTests(unittest.TestCase):
         self.assertEqual(doc_json["schema_version"], 2)
         self.assertEqual(doc_json["bus_dir_source"], "env")
         self.assertEqual(doc_json["counts"]["peers"], 1)
+
+    def test_non_repo_peer_receives_directed_bus_note_on_turn_sync(self) -> None:
+        now = 1_706_000_000.0
+        non_repo_dir = self.root / "outside-scratch-workspace"
+        non_repo_dir.mkdir(parents=True, exist_ok=True)
+
+        repo_dir = self.root / "some-repo"
+        _init_git_repo(repo_dir, "main.py", "x = 1\n")
+
+        non_repo_cid = "nonrepo-1111-2222-3333-444444444444"
+        sender_cid = "sender00-aaaa-bbbb-cccc-dddddddddddd"
+
+        # Initial start with no unread directed notes -> empty response, cursor stays 0
+        ctx_start = pe.HookContext(
+            harness="antigravity",
+            session_id=non_repo_cid,
+            project_id="outside-of-project",
+            cwd=str(non_repo_dir),
+            user_prompt="Inspect standalone logs",
+        )
+        res_start = pe.on_session_start(ctx_start, bus_dir=self.bus_dir, now=now, query_ls=False)
+        self.assertEqual(res_start, {})
+
+        conn = pb.open_db(self.bus_dir)
+        peer_row = conn.execute("SELECT * FROM peers WHERE conversation_id = ?", (non_repo_cid,)).fetchone()
+        self.assertIsNotNone(peer_row)
+        self.assertEqual(peer_row["group_key"], "")
+        self.assertEqual(peer_row["last_seen_event_id"], 0)
+
+        # Record an unrelated repo broadcast and a directed bus_note to non_repo_cid
+        bcast_id = pb.record_event(
+            conn,
+            self.bus_dir,
+            group_key=f"repo:{repo_dir}",
+            repo_root=str(repo_dir),
+            repo_name="some-repo",
+            from_cid=sender_cid,
+            from_title="Repo Worker",
+            to_cid="",
+            channel="bus_broadcast",
+            tag="FYI",
+            summary="Unrelated group broadcast from some-repo",
+            now=now + 5,
+            write_log=False,
+        )
+        note_id = pb.record_event(
+            conn,
+            self.bus_dir,
+            group_key=f"repo:{repo_dir}",
+            repo_root=str(repo_dir),
+            repo_name="some-repo",
+            from_cid=sender_cid,
+            from_title="Repo Worker",
+            to_cid=non_repo_cid,
+            channel="bus_note",
+            tag="HANDOFF",
+            summary="[HANDOFF] Directed note to outside-of-project session",
+            now=now + 10,
+            write_log=False,
+        )
+        # Another unrelated repo broadcast AFTER the directed note
+        later_bcast_id = pb.record_event(
+            conn,
+            self.bus_dir,
+            group_key=f"repo:{repo_dir}",
+            repo_root=str(repo_dir),
+            repo_name="some-repo",
+            from_cid=sender_cid,
+            from_title="Repo Worker",
+            to_cid="",
+            channel="bus_broadcast",
+            tag="FYI",
+            summary="Later unrelated broadcast",
+            now=now + 12,
+            write_log=False,
+        )
+        conn.close()
+        self.assertIsNotNone(bcast_id)
+        self.assertIsNotNone(note_id)
+        self.assertIsNotNone(later_bcast_id)
+
+        # Next turn on_turn_sync receives the directed note, ignores unrelated broadcasts
+        ctx_turn1 = pe.HookContext(
+            harness="antigravity",
+            session_id=non_repo_cid,
+            project_id="outside-of-project",
+            cwd=str(non_repo_dir),
+            invocation_num=1,
+        )
+        res_turn1 = pe.on_turn_sync(ctx_turn1, bus_dir=self.bus_dir, now=now + 15, query_ls=False)
+        self.assertEqual(res_turn1.get("scope"), "direct")
+        self.assertIn("Directed note to outside-of-project session", res_turn1["system_text"])
+        self.assertIn("[TO YOU]", res_turn1["system_text"])
+        self.assertNotIn("Unrelated group broadcast", res_turn1["system_text"])
+        self.assertNotIn("Later unrelated broadcast", res_turn1["system_text"])
+        self.assertIn("Peer Collab (direct)", res_turn1["user_markdown"])
+
+        conn = pb.open_db(self.bus_dir)
+        updated_row = conn.execute("SELECT * FROM peers WHERE conversation_id = ?", (non_repo_cid,)).fetchone()
+        conn.close()
+        self.assertEqual(updated_row["last_seen_event_id"], note_id)
+
+        # Subsequent turn does NOT re-inject the note and still ignores unrelated broadcasts
+        ctx_turn2 = pe.HookContext(
+            harness="antigravity",
+            session_id=non_repo_cid,
+            project_id="outside-of-project",
+            cwd=str(non_repo_dir),
+            invocation_num=2,
+        )
+        res_turn2 = pe.on_turn_sync(ctx_turn2, bus_dir=self.bus_dir, now=now + 20, query_ls=False)
+        self.assertEqual(res_turn2, {})
+
+    def test_non_repo_peer_receives_directed_bus_note_on_session_start(self) -> None:
+        now = 1_706_100_000.0
+        non_repo_dir = self.root / "fresh-outside-dir"
+        non_repo_dir.mkdir(parents=True, exist_ok=True)
+
+        repo_dir = self.root / "other-repo"
+        _init_git_repo(repo_dir, "index.js", "console.log(1)\n")
+
+        fresh_cid = "freshnon-5555-6666-7777-888888888888"
+        sender_cid = "sender99-aaaa-bbbb-cccc-dddddddddddd"
+
+        conn = pb.open_db(self.bus_dir)
+        pb.upsert_peer(
+            conn,
+            conversation_id=sender_cid,
+            repo_root=str(repo_dir),
+            repo_name="other-repo",
+            group_key=f"repo:{repo_dir}",
+            cwd=str(repo_dir),
+            title="Active Repo Peer",
+            status="working",
+            now=now,
+        )
+        note_id = pb.record_event(
+            conn,
+            self.bus_dir,
+            group_key=f"repo:{repo_dir}",
+            repo_root=str(repo_dir),
+            repo_name="other-repo",
+            from_cid=sender_cid,
+            from_title="Active Repo Peer",
+            to_cid=fresh_cid,
+            channel="bus_note",
+            tag="ASK",
+            summary="[ASK] Please check system global config",
+            now=now + 2,
+            write_log=False,
+        )
+        later_bcast_id = pb.record_event(
+            conn,
+            self.bus_dir,
+            group_key=f"repo:{repo_dir}",
+            repo_root=str(repo_dir),
+            repo_name="other-repo",
+            from_cid=sender_cid,
+            from_title="Active Repo Peer",
+            to_cid="",
+            channel="bus_broadcast",
+            tag="FYI",
+            summary="Other repo broadcast after note",
+            now=now + 4,
+            write_log=False,
+        )
+        conn.close()
+        self.assertIsNotNone(note_id)
+        self.assertIsNotNone(later_bcast_id)
+        self.assertGreater(later_bcast_id, note_id)
+
+        ctx_start = pe.HookContext(
+            harness="antigravity",
+            session_id=fresh_cid,
+            project_id="outside-of-project",
+            cwd=str(non_repo_dir),
+            user_prompt="Check global config",
+        )
+        res_start = pe.on_session_start(ctx_start, bus_dir=self.bus_dir, now=now + 10, query_ls=False)
+        self.assertEqual(res_start.get("scope"), "direct")
+        self.assertIn("Please check system global config", res_start["system_text"])
+        self.assertIn("[TO YOU]", res_start["system_text"])
+        self.assertNotIn("Other repo broadcast after note", res_start["system_text"])
+        self.assertNotIn("Active peers:", res_start["system_text"])
+        self.assertIn("Peer Collab (direct)", res_start["user_markdown"])
+
+        conn = pb.open_db(self.bus_dir)
+        row = conn.execute("SELECT * FROM peers WHERE conversation_id = ?", (fresh_cid,)).fetchone()
+        conn.close()
+        # Cursor advances strictly to max(id) WHERE to_cid = fresh_cid (not unrelated later_bcast_id)
+        self.assertEqual(row["group_key"], "")
+        self.assertEqual(row["last_seen_event_id"], note_id)
+
+        # Follow-up turn sync does not re-inject
+        ctx_turn = pe.HookContext(
+            harness="antigravity",
+            session_id=fresh_cid,
+            project_id="outside-of-project",
+            cwd=str(non_repo_dir),
+            invocation_num=1,
+        )
+        self.assertEqual(pe.on_turn_sync(ctx_turn, bus_dir=self.bus_dir, now=now + 15, query_ls=False), {})
 
 
 if __name__ == "__main__":

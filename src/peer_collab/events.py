@@ -283,11 +283,11 @@ def on_session_start(
             conn, bdir, ctx, status="working", now=now, query_ls=query_ls, init_cursor_to_latest=False
         )
         gkey = peer.get("group_key") or ""
-        if not gkey:
-            return {}
-        siblings = pb.get_injectable_peers(
-            conn, group_key=gkey, exclude_cid=cid, now=now, query_ls=query_ls
-        )
+        siblings: list[dict[str, Any]] = []
+        if gkey:
+            siblings = pb.get_injectable_peers(
+                conn, group_key=gkey, exclude_cid=cid, now=now, query_ls=query_ls
+            )
         ss_bcast_win = pb._env_float("PEER_BUS_SESSION_START_TTL_SEC", pb.SESSION_START_WINDOW_SEC)
         raw_unread = pb.fetch_unread_events(
             conn,
@@ -300,10 +300,16 @@ def on_session_start(
         )
         unread = _cap_injectable_events(pb.coalesce_events(raw_unread), limit=SESSION_START_UNREAD_LIMIT)
 
-        max_row = conn.execute(
-            "SELECT COALESCE(MAX(id), 0) AS m FROM events WHERE group_key = ? OR to_cid = ?",
-            (gkey, cid),
-        ).fetchone()
+        if gkey:
+            max_row = conn.execute(
+                "SELECT COALESCE(MAX(id), 0) AS m FROM events WHERE group_key = ? OR to_cid = ?",
+                (gkey, cid),
+            ).fetchone()
+        else:
+            max_row = conn.execute(
+                "SELECT COALESCE(MAX(id), 0) AS m FROM events WHERE to_cid = ?",
+                (cid,),
+            ).fetchone()
         max_id = int(max_row["m"]) if max_row else 0
         if max_id > int(peer.get("last_seen_event_id") or 0):
             conn.execute("UPDATE peers SET last_seen_event_id = ? WHERE conversation_id = ?", (max_id, cid))
@@ -312,7 +318,12 @@ def on_session_start(
         if not siblings and not unread:
             return {}
 
-        scope = gkey.replace("group:", "") if gkey.startswith("group:") else (peer.get("repo_name") or gkey)
+        if not gkey:
+            scope = "direct"
+        elif gkey.startswith("group:"):
+            scope = gkey.replace("group:", "")
+        else:
+            scope = peer.get("repo_name") or gkey
         parts = [f"[Peer Collab · {scope}] Active sibling sessions & recent updates:"]
         if siblings:
             parts.append("Active peers:")
@@ -354,8 +365,6 @@ def on_turn_sync(
             conn, bdir, ctx, status="working", now=now, query_ls=(query_ls and inv_num == 0)
         )
         gkey = peer.get("group_key") or ""
-        if not gkey:
-            return {}
 
         since_id = int(peer.get("last_seen_event_id") or 0)
         raw_unread = pb.fetch_unread_events(
@@ -390,7 +399,7 @@ def on_turn_sync(
             conn.commit()
 
         siblings: list[dict[str, Any]] = []
-        if was_new and inv_num == 0:
+        if gkey and was_new and inv_num == 0:
             siblings = pb.get_injectable_peers(
                 conn, group_key=gkey, exclude_cid=cid, now=now, query_ls=(query_ls and inv_num == 0)
             )
@@ -403,7 +412,12 @@ def on_turn_sync(
         if not unread and not head_notice and not siblings:
             return {}
 
-        scope = gkey.replace("group:", "") if gkey.startswith("group:") else (peer.get("repo_name") or gkey)
+        if not gkey:
+            scope = "direct"
+        elif gkey.startswith("group:"):
+            scope = gkey.replace("group:", "")
+        else:
+            scope = peer.get("repo_name") or gkey
         parts = [f"[Peer Collab Sync · {scope}]"]
         if head_notice:
             parts.append(f"- [HEAD_DRIFT] {head_notice}")
